@@ -4,6 +4,7 @@ import { FraudAlertsService } from './fraud-alerts.service';
 import { AlertRulesService } from './alert-rules.service';
 import { AlertTriggerService } from './alert-trigger.service';
 import { AlertDispatcherService } from './alert-dispatcher.service';
+import { FraudAlertsRoleGuard } from './fraud-alerts-role.guard';
 import { PrismaModule } from '../prisma/prisma.module';
 
 @Module({
@@ -14,6 +15,7 @@ import { PrismaModule } from '../prisma/prisma.module';
     AlertRulesService,
     AlertTriggerService,
     AlertDispatcherService,
+    FraudAlertsRoleGuard,
   ],
 })
 export class AlertsModule {}

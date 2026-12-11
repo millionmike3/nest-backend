@@ -1,33 +1,52 @@
-import { Controller, Post, Get, Param, Body } from '@nestjs/common';
+
+import {
+  Controller,
+  Post,
+  Get,
+  Param,
+  UseGuards,
+  Req,
+  UnauthorizedException,
+} from '@nestjs/common';
+import { Request } from 'express';
 import { FraudAlertsService } from './fraud-alerts.service';
-import { AlertTriggerService } from './alert-trigger.service';
-import { AlertRulesService } from './alert-rules.service';
-import { AlertDispatcherService } from './alert-dispatcher.service';
+import { FraudAlertsRoleGuard } from './fraud-alerts-role.guard';
+
+type AuthenticatedRequest = Request & {
+  user?: {
+    userId: number;
+    role: string;
+  };
+};
 
 @Controller('alerts')
+@UseGuards(FraudAlertsRoleGuard)
 export class AlertsController {
   constructor(
     private readonly fraudAlerts: FraudAlertsService,
-    private readonly triggerService: AlertTriggerService,
-    private readonly rulesService: AlertRulesService,
-    private readonly dispatcherService: AlertDispatcherService,
   ) {}
 
-  /**
-   * Trigger fraud alerts for an application
-   * POST /alerts/application/:id
-   */
+  private getActorUserId(req: AuthenticatedRequest): number {
+    const userId = req.user?.userId;
+
+    if (!Number.isSafeInteger(userId) || !userId || userId <= 0) {
+      throw new UnauthorizedException('Authenticated user is missing');
+    }
+
+    return userId;
+  }
+
   @Post('application/:id')
   async triggerAlertsForApplication(
     @Param('id') applicationId: string,
-    @Body() payload: any,
+    @Req() req: AuthenticatedRequest,
   ) {
-    const rules = await this.rulesService.evaluate(applicationId, payload);
-    const triggered = await this.triggerService.trigger(applicationId, rules);
+    const actorUserId = this.getActorUserId(req);
 
-    for (const event of triggered) {
-      await this.dispatcherService.dispatch(event.id, applicationId);
-    }
+    const triggered = await this.fraudAlerts.generateAlerts(
+      applicationId,
+      actorUserId,
+    );
 
     return {
       applicationId,
@@ -37,17 +56,35 @@ export class AlertsController {
   }
 
   @Get('summary/:id')
-  async getFraudSummary(@Param('id') applicationId: string) {
-    return this.fraudAlerts.getSummary(applicationId);
+  async getFraudSummary(
+    @Param('id') applicationId: string,
+    @Req() req: AuthenticatedRequest,
+  ) {
+    return this.fraudAlerts.getSummary(
+      applicationId,
+      this.getActorUserId(req),
+    );
   }
 
   @Get('timeline/:id')
-  async getFraudTimeline(@Param('id') applicationId: string) {
-    return this.fraudAlerts.getTimeline(applicationId);
+  async getFraudTimeline(
+    @Param('id') applicationId: string,
+    @Req() req: AuthenticatedRequest,
+  ) {
+    return this.fraudAlerts.getTimeline(
+      applicationId,
+      this.getActorUserId(req),
+    );
   }
 
   @Get('clusters/:id')
-  async getFraudClusters(@Param('id') applicationId: string) {
-    return this.fraudAlerts.getClusters(applicationId);
+  async getFraudClusters(
+    @Param('id') applicationId: string,
+    @Req() req: AuthenticatedRequest,
+  ) {
+    return this.fraudAlerts.getClusters(
+      applicationId,
+      this.getActorUserId(req),
+    );
   }
 }

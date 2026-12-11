@@ -1,57 +1,75 @@
 import { Injectable } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service';
 import { AlertTriggerService } from './alert-trigger.service';
-import { AlertDispatcherService } from './alert-dispatcher.service';
 
 @Injectable()
 export class FraudAlertsService {
   constructor(
     private readonly prisma: PrismaService,
     private readonly trigger: AlertTriggerService,
-    private readonly dispatcher: AlertDispatcherService,
   ) {}
 
-  /**
-   * Generate alerts for an application
-   */
-  async generateAlerts(applicationId: string) {
-    const alerts = await this.trigger.generateAlertsForApplication(applicationId);
-
-    for (const alert of alerts) {
-      // dispatcher expects (eventId: string, applicationId: string)
-      await this.dispatcher.dispatch(alert.id, applicationId);
-    }
-
-    return alerts;
+  async generateAlerts(
+    applicationId: string,
+    actorUserId: number,
+  ) {
+    return this.trigger.generateAlertsForApplication(
+      applicationId,
+      actorUserId,
+    );
   }
 
-  /**
-   * Fraud Summary (recent events)
-   */
-  async getSummary(applicationId: string) {
+  async getSummary(applicationId: string, actorUserId: number) {
+    const authorizedApplicationIds =
+      await this.trigger.getAuthorizedApplicationIds(
+        applicationId,
+        actorUserId,
+      );
+
     return this.prisma.fraudEvent.findMany({
-      where: { applicationId },
+      where: {
+        applicationId: {
+          equals: applicationId,
+          in: authorizedApplicationIds,
+        },
+      },
       orderBy: { createdAt: 'desc' },
       take: 25,
     });
   }
 
-  /**
-   * Fraud Timeline (chronological events)
-   */
-  async getTimeline(applicationId: string) {
+  async getTimeline(applicationId: string, actorUserId: number) {
+    const authorizedApplicationIds =
+      await this.trigger.getAuthorizedApplicationIds(
+        applicationId,
+        actorUserId,
+      );
+
     return this.prisma.fraudEvent.findMany({
-      where: { applicationId },
+      where: {
+        applicationId: {
+          equals: applicationId,
+          in: authorizedApplicationIds,
+        },
+      },
       orderBy: { createdAt: 'asc' },
     });
   }
 
-  /**
-   * Fraud Clusters
-   */
-  async getClusters(applicationId: string) {
+  async getClusters(applicationId: string, actorUserId: number) {
+    const authorizedApplicationIds =
+      await this.trigger.getAuthorizedApplicationIds(
+        applicationId,
+        actorUserId,
+      );
+
     return this.prisma.fraudCluster.findMany({
-      where: { applicationId },
+      where: {
+        applicationId: {
+          equals: applicationId,
+          in: authorizedApplicationIds,
+        },
+      },
     });
   }
 }
