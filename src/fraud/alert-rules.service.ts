@@ -1,3 +1,4 @@
+
 import { Injectable } from '@nestjs/common';
 
 interface FraudRuleContext {
@@ -25,16 +26,20 @@ export class AlertRulesService {
       message: string;
     }> = [];
 
-    const sarCount = context.suspiciousActivityReportCount ?? 0;
+    // Rule 1: Multiple suspicious activity reports.
+    const sarCount =
+      context.suspiciousActivityReportCount ?? 0;
 
     if (sarCount >= 2) {
       alerts.push({
         type: 'MULTIPLE_SAR',
         severity: 'CRITICAL',
-        message: 'Multiple suspicious activity reports exist within this tenant.',
+        message:
+          'Multiple suspicious activity reports exist within this tenant.',
       });
     }
 
+    // Rule 2: Application fraud and risk score.
     const fraudScore =
       application.fraudScore ??
       application.ScoringResult?.fraudScore ??
@@ -49,15 +54,18 @@ export class AlertRulesService {
       alerts.push({
         type: 'HIGH_FRAUD_SCORE',
         severity: 'HIGH',
-        message: 'Application fraud or risk score meets the high-risk threshold.',
+        message:
+          'Application fraud or risk score meets the high-risk threshold.',
       });
     }
 
+    // Rule 3: Document fraud score.
     const documentScores = (application.documents ?? [])
       .map((document) => document.fraudScore)
       .filter(
         (score): score is number =>
-          typeof score === 'number' && Number.isFinite(score),
+          typeof score === 'number' &&
+          Number.isFinite(score),
       );
 
     const maxDocumentFraudScore = documentScores.length
@@ -71,7 +79,8 @@ export class AlertRulesService {
       alerts.push({
         type: 'DOCUMENT_FRAUD',
         severity: 'HIGH',
-        message: 'A document fraud score meets the high-risk threshold.',
+        message:
+          'A document fraud score meets the high-risk threshold.',
       });
     }
 
