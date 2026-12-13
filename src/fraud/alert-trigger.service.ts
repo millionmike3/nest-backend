@@ -1,3 +1,4 @@
+﻿
 import {
   ForbiddenException,
   Injectable,
@@ -8,6 +9,13 @@ import { PrismaService } from '../prisma/prisma.service';
 import { AlertRulesService } from './alert-rules.service';
 import { AlertDispatcherService } from './alert-dispatcher.service';
 
+interface AuthorizedTenant {
+  ownerId: string;
+  actorRole: string;
+  borrowerIds: string[];
+  applicationIds: string[];
+}
+
 @Injectable()
 export class AlertTriggerService {
   constructor(
@@ -17,31 +25,32 @@ export class AlertTriggerService {
   ) {}
 
   /**
-   * Resolve the target application's tenant and authorize the actor.
+   * Resolve and authorize an application's tenant.
    *
-   * ADMIN: all tenants.
-   * UNDERWRITER: only the assigned ownerId tenant.
-   * OWNER: only their own ownerId tenant.
+   * ADMIN: Cross-tenant access.
+   * OWNER: Own ownerId tenant.
+   * UNDERWRITER: Assigned ownerId tenant.
+   *
+   * All other roles are denied.
+   *
+   * Tenant relationship:
+   * Application -> Borrower -> User -> ownerId
    */
   async getAuthorizedTenantForApplication(
     applicationId: string,
     actorUserId: number,
-  ): Promise<{
-    ownerId: string;
-    actorRole: string;
-    borrowerIds: string[];
-    applicationIds: string[];
-  }> {
+  ): Promise<AuthorizedTenant> {
     const actor = await this.prisma.user.findUnique({
       where: { id: actorUserId },
       select: {
+        id: true,
         role: true,
         ownerId: true,
       },
     });
 
     if (!actor) {
-      throw new ForbiddenException('Authenticated user was not found');
+      throw new NotFoundException('Authenticated user not found');
     }
 
     if (
@@ -54,9 +63,12 @@ export class AlertTriggerService {
       );
     }
 
+    // Resolve the actual application and its borrower.
     const application = await this.prisma.application.findUnique({
       where: { id: applicationId },
-      select: { borrowerId: true },
+      select: {
+        borrowerId: true,
+      },
     });
 
     if (!application?.borrowerId) {
@@ -65,7 +77,9 @@ export class AlertTriggerService {
 
     const borrower = await this.prisma.borrower.findUnique({
       where: { id: application.borrowerId },
-      select: { userId: true },
+      select: {
+        userId: true,
+      },
     });
 
     if (!borrower?.userId) {
@@ -74,7 +88,9 @@ export class AlertTriggerService {
 
     const targetUser = await this.prisma.user.findUnique({
       where: { id: borrower.userId },
-      select: { ownerId: true },
+      select: {
+        ownerId: true,
+      },
     });
 
     const targetOwnerId = targetUser?.ownerId;
@@ -85,8 +101,8 @@ export class AlertTriggerService {
       );
     }
 
-    // ADMIN may access any resolved tenant.
-    // OWNER and UNDERWRITER must match their assigned ownerId.
+    // ADMIN can access any resolved tenant.
+    // OWNER and UNDERWRITER must match their assigned tenant.
     if (
       actor.role !== 'ADMIN' &&
       (!actor.ownerId || actor.ownerId !== targetOwnerId)
@@ -95,16 +111,24 @@ export class AlertTriggerService {
     }
 
     const tenantUsers = await this.prisma.user.findMany({
-      where: { ownerId: targetOwnerId },
-      select: { id: true },
+      where: {
+        ownerId: targetOwnerId,
+      },
+      select: {
+        id: true,
+      },
     });
 
     const userIds = tenantUsers.map((user) => user.id);
 
     const borrowers = userIds.length
       ? await this.prisma.borrower.findMany({
-          where: { userId: { in: userIds } },
-          select: { id: true },
+          where: {
+            userId: { in: userIds },
+          },
+          select: {
+            id: true,
+          },
         })
       : [];
 
@@ -112,12 +136,18 @@ export class AlertTriggerService {
 
     const applications = borrowerIds.length
       ? await this.prisma.application.findMany({
-          where: { borrowerId: { in: borrowerIds } },
-          select: { id: true },
+          where: {
+            borrowerId: { in: borrowerIds },
+          },
+          select: {
+            id: true,
+          },
         })
       : [];
 
-    const applicationIds = applications.map((item) => item.id);
+    const applicationIds = applications.map(
+      (item) => item.id,
+    );
 
     if (!applicationIds.includes(applicationId)) {
       throw new NotFoundException('Application not found');
@@ -131,6 +161,9 @@ export class AlertTriggerService {
     };
   }
 
+  /**
+   * Return application IDs for the authorized tenant.
+   */
   async getAuthorizedApplicationIds(
     applicationId: string,
     actorUserId: number,
@@ -143,6 +176,9 @@ export class AlertTriggerService {
     return tenant.applicationIds;
   }
 
+  /**
+   * Return canonical ownerId after authorization.
+   */
   async assertApplicationAccess(
     applicationId: string,
     actorUserId: number,
@@ -155,6 +191,9 @@ export class AlertTriggerService {
     return tenant.ownerId;
   }
 
+  /**
+   * Generate tenant-authorized fraud alerts.
+   */
   async generateAlertsForApplication(
     applicationId: string,
     actorUserId: number,
@@ -164,10 +203,13 @@ export class AlertTriggerService {
       actorUserId,
     );
 
+    // Recheck application ownership in the actual query.
     const application = await this.prisma.application.findFirst({
       where: {
         id: applicationId,
-        borrowerId: { in: tenant.borrowerIds },
+        borrowerId: {
+          in: tenant.borrowerIds,
+        },
       },
       select: {
         fraudScore: true,
@@ -189,22 +231,58 @@ export class AlertTriggerService {
       throw new NotFoundException('Application not found');
     }
 
-    const suspiciousActivityReportCount =
-      await this.prisma.suspiciousActivityReport.count({
-        where: {
+    // Count SAR records belonging to this application's tenant.
+    // Count tenant SARs through verified ownership paths.
+// A SAR is counted once, even if it has both links.
+// If userId is present, the user's ownerId is authoritative.
+// If userId is null, fall back to the linked check's application.
+const suspiciousActivityReportCount =
+  await this.prisma.suspiciousActivityReport.count({
+    where: {
+      OR: [
+        {
+          userId: { not: null },
           user: {
             is: {
               ownerId: tenant.ownerId,
             },
           },
+          OR: [
+            { checkId: null },
+            {
+              check: {
+                is: {
+                  application: {
+                    is: {
+                      borrowerId: { in: tenant.borrowerIds },
+                    },
+                  },
+                },
+              },
+            },
+          ],
         },
-      });
-
+        {
+          userId: null,
+          check: {
+            is: {
+              application: {
+                is: {
+                  borrowerId: { in: tenant.borrowerIds },
+                },
+              },
+            },
+          },
+        },
+      ],
+    },
+  });
+    // Pass SAR context into the configured alert rules.
     const alerts = await this.rules.evaluate(application, {
       suspiciousActivityReportCount,
     });
 
-    const createdAlerts = [];
+    const createdAlerts: Array<any> = [];
 
     for (const alert of alerts) {
       const created = await this.prisma.fraudEvent.create({
@@ -212,7 +290,9 @@ export class AlertTriggerService {
           applicationId,
           userId: actorUserId,
           eventType: alert.type,
-          signal: { severity: alert.severity },
+          signal: {
+            severity: alert.severity,
+          },
           metadata: {
             ownerId: tenant.ownerId,
             actorUserId,
@@ -224,7 +304,10 @@ export class AlertTriggerService {
 
       createdAlerts.push(created);
 
-      await this.dispatcher.dispatch(created.id, applicationId);
+      await this.dispatcher.dispatch(
+        created.id,
+        applicationId,
+      );
     }
 
     return createdAlerts;
